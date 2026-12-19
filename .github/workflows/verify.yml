@@ -1,0 +1,66 @@
+name: Local shop checks
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  containers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: docker compose up --build --wait --wait-timeout 90
+      - name: Check store and order API
+        run: |
+          curl -fsS http://127.0.0.1:4173/health | grep -F '"status":"ok"'
+          curl -fsS http://127.0.0.1:4173/ | grep -F 'Everyday objects'
+          curl -fsS -H 'Content-Type: application/json' -d '{"cart":{"01":2},"key":"smoke-key"}' http://127.0.0.1:4173/api/orders | grep -F '"total":980'
+      - if: always()
+        run: docker compose down
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Verify Windows PowerShell launcher and server
+        shell: powershell
+        run: |
+          $server = Start-Process powershell.exe -ArgumentList '-NoProfile','-File','.\Start.ps1' -PassThru -NoNewWindow
+          try {
+            for ($i = 0; $i -lt 30; $i++) {
+              if ($server.HasExited) { throw 'Launcher exited early' }
+              try { $health = Invoke-RestMethod http://127.0.0.1:4173/health -TimeoutSec 2 } catch { }
+              if ($health.status -eq 'ok') { break }
+              Start-Sleep -Seconds 1
+            }
+            if ($health.status -ne 'ok') { throw 'No health response' }
+            Write-Host 'Windows shop healthy'
+          } finally {
+            if (!$server.HasExited) { taskkill /PID $server.Id /T /F }
+          }
+  kind:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check local cluster prerequisites
+        run: |
+          if ! command -v kind >/dev/null; then
+            go install sigs.k8s.io/kind@v0.30.0
+            echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          fi
+          kubectl version --client
+      - name: Deploy to a new disposable KIND cluster and check the Service
+        shell: pwsh
+        run: ./deploy/Test-Kind.ps1
